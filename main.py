@@ -1,4 +1,4 @@
-"""Airex Instagram DM bot: official Instagram Messaging API + Gemini."""
+"""Airex Instagram DM bot: official Instagram Messaging API + Groq/Gemini."""
 import asyncio
 import logging
 import os
@@ -17,6 +17,9 @@ VERIFY_TOKEN = os.getenv("IG_VERIFY_TOKEN", "")
 ACCESS_TOKEN = os.getenv("IG_ACCESS_TOKEN", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GRAPH_URL = "https://graph.instagram.com/v21.0/me/messages"
 
 app = FastAPI(title="Airex Instagram Bot")
@@ -63,6 +66,41 @@ async def ask_gemini(sender_id: str, text: str) -> str | None:
     except Exception as exc:  # never crash the webhook
         log.error("Gemini error: %s", exc)
         return None
+    return answer or None
+
+
+async def ask_groq(sender_id: str, text: str) -> str | None:
+    messages = [{"role": "system", "content": AIREX_PERSONALITY}]
+    for role, msg in history[sender_id]:
+        messages.append(
+            {"role": "assistant" if role == "model" else "user", "content": msg}
+        )
+    messages.append({"role": "user", "content": text})
+    try:
+        async with httpx.AsyncClient(timeout=30) as http:
+            r = await http.post(
+                GROQ_URL,
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+                json={"model": GROQ_MODEL, "messages": messages, "max_tokens": 600},
+            )
+        if r.status_code != 200:
+            log.error("Groq %s: %s", r.status_code, r.text[:300])
+            return None
+        answer = (r.json()["choices"][0]["message"]["content"] or "").strip()
+    except Exception as exc:  # never crash the webhook
+        log.error("Groq error: %s", exc)
+        return None
+    return answer or None
+
+
+async def ask_llm(sender_id: str, text: str) -> str | None:
+    if GROQ_API_KEY:
+        answer = await ask_groq(sender_id, text)
+    elif GEMINI_API_KEY:
+        answer = await ask_llm(sender_id, text)
+    else:
+        log.warning("No GROQ_API_KEY or GEMINI_API_KEY; skipping reply")
+        return None
     if not answer:
         return None
     history[sender_id].append(("user", text))
@@ -107,7 +145,7 @@ async def handle_event(event: dict) -> None:
     text = (message.get("text") or "").strip()
     if not text:
         return
-    answer = await ask_gemini(sender_id, text)
+    answer = await ask_llm(sender_id, text)
     if answer:
         await send_reply(sender_id, answer)
 
